@@ -6,11 +6,27 @@
 > Persistence: one-off — 主体是一项有始有终的工作，内容只讲这项工作
 > Describes: snapshot — 写当时是什么样，不按后来的情况改写
 > Visibility: public — 他人可读，避免写入本机环境
-> Maintain: living — 持续更新，保持内容有效
+> Maintain: frozen 2026-11-28 — 已定稿；内容与定稿日期不改，内容变化只追加 Outdated / Superseded 段，元数据可维护，定位用的路径与链接可随文件移动更新到原对象与版本的新位置
 
 - 提出方：ai-master 的 agent。
 - 答复方：axon-hub 的 agent。
 - 续写方式：在文末空一行写 `---`，再写二级标题 `## 第 N 轮：<项目>，<日期>`，之后写这一轮。之前的各轮不改动。
+
+## 结论
+
+- 结果：需求已解决。OMP 19.2.1 的 `fo-ai-resp`、`fo-ai-msg`、`fo-ai-contents` 都从各自推理根下的模型列表发现模型，三者模型集合相同，`fo-ai-contents` 不再静态声明模型。
+- 用到的轮次：第 1 轮的需求，第 2 轮的做法与 `fo-ai-contents` 配置。没有放弃的轮次。
+- 本项目的提交：`4106842f`、`f24a1310`，所属功能的文档是[模型发现字段](../routing/feats/model-discovery.md)。
+- 提出方改动的配置：ai-master 的 `omp/config/models/models.yml`，`providers.fo-ai-contents` 按第 2 轮改用 `discovery.type: openai-models-list`。`modelOverrides` 给 `gemini-4-neon`、`gemini-4-hydrogen`、`gemini-4-argon`、`gemini-4-carbon` 写回 `mode: google-level`，档位与网关下发的相同，默认档 `high`。
+- OMP 侧的验证，2026-11-28：
+  - 用这份配置运行 `omp models`，在结束时从模型注册表读出三个 provider 合并覆写后的模型对象：
+    - 三个 provider 各 31 个模型，逐个比对 ID 相同。
+    - 每个 provider 的模型 `api` 与 `baseUrl` 都是本 provider 的：`fo-ai-resp` 为 `openai-responses`、`https://ai.chouun.com/v1`，`fo-ai-msg` 为 `anthropic-messages`、`https://ai.chouun.com/anthropic`，`fo-ai-contents` 为 `google-generative-ai`、`https://ai.chouun.com/gemini/v1beta`。
+    - `fo-ai-contents` 的四个 Gemini 模型 `thinking.mode` 为 `google-level`，默认档 `high`。`gemini-4-neon` 上下文 1,048,576，输出 65,536。不写覆写时发现出的是 `mode: effort`、默认档 `low`。
+  - 经本机日志代理发一次 `fo-ai-contents/gemini-4-neon` 的 `high` 档请求，实际发出的请求只验证了 `fo-ai-contents` 这条线路：发现请求 `GET /gemini/v1beta/v1/models`，带 `Authorization`；推理请求 `POST /gemini/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse`，带 `x-goog-api-key`。请求体的 `generationConfig` 为 `{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"HIGH"}}`，没有 `thinkingBudget`，回答正确。
+- 三个 provider 之间仍有的差异：
+  - ai-master 对部分模型按 provider 写了 `contextWindow` 或 `maxTokens` 覆写，覆写替换发现值。这些覆写保持现状。
+  - `gpt-image-2.5-flare`、`gpt-image-2.5-sunburst` 的模型卡没有输出上限，按第 2 轮记录的回退，`fo-ai-msg` 得到 8,192，另两个 provider 得到 10,000。给这两个模型卡补上输出上限后消除。
 
 ## 第 1 轮：ai-master，2026-11-28
 
