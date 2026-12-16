@@ -16,12 +16,13 @@ interface ChunksDialogProps {
   chunks: any[];
   title?: string;
   isLive?: boolean;
+  isLoading?: boolean;
 }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 50];
 const DEFAULT_PAGE_SIZE = 20;
 
-export function ChunksDialog({ open, onOpenChange, chunks, title, isLive }: ChunksDialogProps) {
+export function ChunksDialog({ open, onOpenChange, chunks, title, isLive, isLoading }: ChunksDialogProps) {
   const { t } = useTranslation();
   const [chunksPage, setChunksPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
@@ -139,6 +140,7 @@ export function ChunksDialog({ open, onOpenChange, chunks, title, isLive }: Chun
               variant='ghost'
               size='icon'
               className='h-8 w-8'
+              disabled={!chunks.length}
               onClick={handleCopyAll}
             >
               {copied ? <Check className='h-4 w-4 text-green-500' /> : <Copy className='h-4 w-4' />}
@@ -147,6 +149,7 @@ export function ChunksDialog({ open, onOpenChange, chunks, title, isLive }: Chun
               variant='ghost'
               size='icon'
               className='h-8 w-8'
+              disabled={!chunks.length}
               onClick={handleDownloadAll}
             >
               <Download className='h-4 w-4' />
@@ -250,7 +253,7 @@ export function ChunksDialog({ open, onOpenChange, chunks, title, isLive }: Chun
           <div className='flex h-full items-center justify-center'>
             <div className='space-y-3 text-center'>
               <Layers className='text-muted-foreground mx-auto h-12 w-12' />
-              <p className='text-muted-foreground text-base'>{t('requests.detail.noResponse')}</p>
+              <p className='text-muted-foreground text-base'>{isLoading ? t('common.loading') : t('requests.detail.noResponse')}</p>
             </div>
           </div>
         )}

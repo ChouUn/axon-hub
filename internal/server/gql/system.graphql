@@ -36,6 +36,7 @@ type CleanupOption {
   resourceType: String!
   enabled: Boolean!
   cleanupDays: Int!
+  keepOneHour: Boolean!
 }
 
 input UpdateBrandSettingsInput {
@@ -56,6 +57,7 @@ input CleanupOptionInput {
   resourceType: String!
   enabled: Boolean!
   cleanupDays: Int!
+  keepOneHour: Boolean
 }
 
 type AutoDisableChannel {

@@ -104,6 +104,14 @@ func TestTerminalUpdatesIncludeChunks(t *testing.T) {
 				if isExecution {
 					row := client.RequestExecution.GetX(ctx, execution.ID)
 					stored = row.ResponseChunks
+					if mode == "database" || mode == "external" {
+						// A streaming-only channel aggregates the response for a non-streaming client.
+						require.False(t, row.Stream)
+						replayed, err := svc.LoadRequestExecutionResponseChunks(ctx, row)
+						require.NoError(t, err)
+						require.Len(t, replayed, 1)
+						require.JSONEq(t, `{"event":"message","data":{"delta":"hello"}}`, string(replayed[0]))
+					}
 					status = string(row.Status)
 				} else {
 					row := client.Request.GetX(ctx, req.ID)
@@ -122,6 +130,18 @@ func TestTerminalUpdatesIncludeChunks(t *testing.T) {
 					require.Len(t, stored, 1)
 					require.JSONEq(t, `{"event":"message","data":{"delta":"hello"}}`, string(stored[0]))
 				case "external":
+					if isExecution {
+						row := client.RequestExecution.GetX(ctx, execution.ID)
+						row.ResponseChunks = nil
+						legacy, err := svc.LoadRequestExecutionResponseChunks(ctx, row)
+						require.NoError(t, err)
+						require.Len(t, legacy, 1)
+						require.JSONEq(t, `{"event":"message","data":{"delta":"hello"}}`, string(legacy[0]))
+						row.ResponseChunks = []objects.JSONRawMessage{}
+						cleared, err := svc.LoadRequestExecutionResponseChunks(ctx, row)
+						require.NoError(t, err)
+						require.Empty(t, cleared)
+					}
 					require.Equal(t, ExternalResponseChunksMarker, stored)
 					payload, err := storage.LoadData(ctx, ds, key)
 					require.NoError(t, err)

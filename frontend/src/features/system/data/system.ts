@@ -74,6 +74,7 @@ const STORAGE_POLICY_QUERY = `
         resourceType
         enabled
         cleanupDays
+        keepOneHour
       }
     }
   }
@@ -288,6 +289,7 @@ export interface CleanupOption {
   resourceType: string;
   enabled: boolean;
   cleanupDays: number;
+  keepOneHour?: boolean;
 }
 
 export interface UpdateBrandSettingsInput {
@@ -308,6 +310,7 @@ export interface CleanupOptionInput {
   resourceType: string;
   enabled: boolean;
   cleanupDays: number;
+  keepOneHour?: boolean;
 }
 
 export interface TriggerGcCleanupInput {

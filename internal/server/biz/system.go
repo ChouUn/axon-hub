@@ -249,6 +249,8 @@ type CleanupOption struct {
 	ResourceType string `json:"resource_type"`
 	Enabled      bool   `json:"enabled"`
 	CleanupDays  int    `json:"cleanup_days"`
+	// Only response chunks support hourly retention. Keep CleanupDays for switching back.
+	KeepOneHour bool `json:"keep_one_hour,omitempty"`
 }
 
 const (
@@ -1119,6 +1121,9 @@ func (s *SystemService) StoragePolicyOrDefault(ctx context.Context) *StoragePoli
 // SetStoragePolicy sets the storage policy configuration.
 func (s *SystemService) SetStoragePolicy(ctx context.Context, policy *StoragePolicy) error {
 	for _, opt := range policy.CleanupOptions {
+		if opt.KeepOneHour && opt.ResourceType != CleanupResourceResponseChunks {
+			return fmt.Errorf("keep_one_hour is only supported for %q", CleanupResourceResponseChunks)
+		}
 		if opt.CleanupDays <= 0 {
 			return fmt.Errorf("cleanup_days for %q must be positive; set enabled=false to keep data forever", opt.ResourceType)
 		}

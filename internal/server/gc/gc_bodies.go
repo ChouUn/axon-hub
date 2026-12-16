@@ -50,8 +50,10 @@ func (w *Worker) cleanupBodyPayloads(ctx context.Context, kind bodyPayloadKind, 
 		return nil
 	}
 
-	cutoff := time.Now().AddDate(0, 0, -cleanupDays)
+	return w.cleanupBodyPayloadsBefore(ctx, kind, time.Now().AddDate(0, 0, -cleanupDays))
+}
 
+func (w *Worker) cleanupBodyPayloadsBefore(ctx context.Context, kind bodyPayloadKind, cutoff time.Time) error {
 	primaryID, err := w.primaryStorageID(ctx)
 	if err != nil {
 		return err
@@ -128,6 +130,10 @@ func (w *Worker) stripRequestPayloads(ctx context.Context, kind bodyPayloadKind,
 				request.CreatedAtLT(cutoff),
 				request.Not(request.HasTraceWith(trace.StatusEQ(trace.StatusRetained))),
 			)
+		// External stores use NULL for both legacy chunks and streams still uploading.
+		if kind == bodyPayloadChunks {
+			query = query.Where(request.StatusIn(request.StatusCompleted, request.StatusFailed, request.StatusCanceled))
+		}
 		if len(skipIDs) > 0 {
 			query = query.Where(request.IDNotIn(skipIDs...))
 		}
@@ -202,6 +208,9 @@ func (w *Worker) stripExecutionPayloads(ctx context.Context, kind bodyPayloadKin
 					request.HasTraceWith(trace.StatusEQ(trace.StatusRetained)),
 				)),
 			)
+		if kind == bodyPayloadChunks {
+			query = query.Where(requestexecution.StatusIn(requestexecution.StatusCompleted, requestexecution.StatusFailed, requestexecution.StatusCanceled))
+		}
 		if len(skipIDs) > 0 {
 			query = query.Where(requestexecution.IDNotIn(skipIDs...))
 		}
@@ -254,6 +263,12 @@ func (w *Worker) stripExecutionPayloads(ctx context.Context, kind bodyPayloadKin
 	}
 }
 
+// Trace segments and execution details use updated_at as the end time.
+// Override Ent's automatic timestamp in SQL so each row keeps its own value.
+func preserveEndTime(u *sql.UpdateBuilder) {
+	u.Set(request.FieldUpdatedAt, sql.Expr(request.FieldUpdatedAt))
+}
+
 func (w *Worker) clearRequestPayloadColumns(ctx context.Context, kind bodyPayloadKind, ids []int) error {
 	return w.SystemService.RunInTransaction(ent.NewContext(ctx, w.Ent), func(txCtx context.Context) error {
 		client := ent.FromContext(txCtx)
@@ -274,7 +289,7 @@ func (w *Worker) clearRequestPayloadColumns(ctx context.Context, kind bodyPayloa
 			upd = upd.SetResponseChunks(emptyJSONArray)
 		}
 
-		if _, err := upd.Save(txCtx); err != nil {
+		if _, err := upd.Modify(preserveEndTime).Save(txCtx); err != nil {
 			return fmt.Errorf("failed to clear request %s: %w", kind, err)
 		}
 		if kind != bodyPayloadRequest {
@@ -309,7 +324,7 @@ func (w *Worker) clearExecutionPayloadColumns(ctx context.Context, kind bodyPayl
 			upd = upd.SetResponseChunks(emptyJSONArray)
 		}
 
-		if _, err := upd.Save(txCtx); err != nil {
+		if _, err := upd.Modify(preserveEndTime).Save(txCtx); err != nil {
 			return fmt.Errorf("failed to clear execution %s: %w", kind, err)
 		}
 		if kind != bodyPayloadRequest {

@@ -474,22 +474,24 @@ export async function fetchAdjacentRequestPage(params: {
 
 export function useRequestExecutions(
   requestID: string,
-  variables?: {
+  variables: {
     first?: number;
     after?: string;
     orderBy?: { field: 'CREATED_AT'; direction: 'ASC' | 'DESC' };
     where?: Record<string, any>;
   },
-  options?: { projectId?: string | null }
+  options: { projectId?: string | null; requestStatus: Request['status'] | undefined }
 ) {
   const { handleError } = useErrorHandler();
   const { t } = useTranslation();
   const permissions = useRequestPermissions();
   const selectedProjectId = useSelectedProjectId();
   const projectId = options?.projectId !== undefined ? options.projectId : selectedProjectId;
+  // A partial preview must never populate the final execution cache, even if it arrives late.
+  const active = options.requestStatus === 'pending' || options.requestStatus === 'processing';
 
   return useQuery({
-    queryKey: ['request-executions', requestID, variables, permissions, projectId],
+    queryKey: ['request-executions', requestID, variables, permissions, projectId, active],
     queryFn: async () => {
       try {
         const query = buildRequestExecutionsQuery(permissions);
@@ -505,6 +507,6 @@ export function useRequestExecutions(
         throw error;
       }
     },
-    enabled: !!requestID,
+    enabled: !!requestID && !!options.requestStatus,
   });
 }

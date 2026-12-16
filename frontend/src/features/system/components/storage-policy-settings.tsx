@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useSystemContext } from '../context/system-context';
 import {
@@ -331,6 +332,7 @@ export function StoragePolicySettings() {
           resourceType: option.resourceType,
           enabled: option.enabled,
           cleanupDays: option.cleanupDays,
+          keepOneHour: option.keepOneHour,
         })),
       });
     } finally {
@@ -629,7 +631,29 @@ export function StoragePolicySettings() {
                     disabled={isLoading}
                   />
                 </div>
-                {option.enabled && (
+                {option.enabled && option.resourceType === 'response_chunks' && (
+                  <div className='space-y-2'>
+                    <div className='flex flex-wrap items-center gap-2'>
+                      <Label htmlFor='chunk-retention'>{t('system.storage.policy.chunkRetention')}</Label>
+                      <Select
+                        value={option.keepOneHour ? 'hour' : 'days'}
+                        onValueChange={(value) => handleCleanupOptionChange(option.resourceType, 'keepOneHour', value === 'hour')}
+                        disabled={isLoading}
+                      >
+                        <SelectTrigger id='chunk-retention' className='w-44'>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value='days'>{t('system.storage.policy.chunkDays')}</SelectItem>
+                          <SelectItem value='hour'>{t('system.storage.policy.chunkHour')}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {option.keepOneHour && <p className='text-muted-foreground text-sm'>{t('system.storage.policy.chunkHourHint')}</p>}
+                    {!storagePolicyState.storeChunks && <p className='text-sm'>{t('system.storage.policy.chunksOff')}</p>}
+                  </div>
+                )}
+                {option.enabled && !option.keepOneHour && (
                   <div className='flex items-center gap-2'>
                     <Label htmlFor={`cleanup-days-${option.resourceType}`}>{t('system.storage.policy.cleanupDays')}</Label>
                     <Input

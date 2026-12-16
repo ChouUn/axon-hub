@@ -48,9 +48,7 @@ export function RequestDetailContent({ requestId, projectId, previewRequest, isP
   const locale = i18n.language === 'zh' ? zhCN : enUS;
 
   const [showResponseChunks, setShowResponseChunks] = useState(false);
-  const [showExecutionChunks, setShowExecutionChunks] = useState(false);
-  const [selectedResponseChunks, setSelectedResponseChunks] = useState<any[]>([]);
-  const [selectedExecutionChunks, setSelectedExecutionChunks] = useState<any[]>([]);
+  const [selectedExecutionId, setSelectedExecutionId] = useState<string | null>(null);
   const [showCurlPreview, setShowCurlPreview] = useState(false);
   const [curlCommand, setCurlCommand] = useState('');
   const [isDownloadingVideo, setIsDownloadingVideo] = useState(false);
@@ -87,7 +85,7 @@ export function RequestDetailContent({ requestId, projectId, previewRequest, isP
       first: 10,
       orderBy: { field: 'CREATED_AT', direction: 'DESC' },
     },
-    { projectId }
+    { projectId, requestStatus: request?.status }
   );
   const { data: usageLogs } = useUsageLogs(
     {
@@ -296,21 +294,9 @@ export function RequestDetailContent({ requestId, projectId, previewRequest, isP
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSpeechRequest, hasStoredContent, request?.id]);
 
-  const showResponseChunksModal = useCallback(() => {
-    if (request?.responseChunks) {
-      setSelectedResponseChunks(request.responseChunks);
-      setShowResponseChunks(true);
-    }
-  }, [request]);
+  const selectedExecution = selectedExecutionId ? executions?.edges.find(({ node }) => node.id === selectedExecutionId)?.node : undefined;
 
-  const showExecutionChunksModal = useCallback((chunks: any[]) => {
-    if (chunks && chunks.length > 0) {
-      setSelectedExecutionChunks(chunks);
-      setShowExecutionChunks(true);
-    }
-  }, []);
-
-  const formatJson = (data: any) => {
+  const formatJson = (data: unknown) => {
     if (!data) return '';
     try {
       return JSON.stringify(data, null, 2);
@@ -753,7 +739,7 @@ export function RequestDetailContent({ requestId, projectId, previewRequest, isP
                     <Button
                       variant='outline'
                       size='sm'
-                      onClick={showResponseChunksModal}
+                      onClick={() => setShowResponseChunks(true)}
                       disabled={!hasResponseChunks}
                       className='hover:bg-primary hover:text-primary-foreground disabled:opacity-50'
                     >
@@ -894,6 +880,7 @@ export function RequestDetailContent({ requestId, projectId, previewRequest, isP
                 <div className='space-y-6'>
                   {executions.edges.map((edge: any, index: number) => {
                     const execution = edge.node;
+                    const hasExecutionBody = !!execution.responseBody && Object.keys(execution.responseBody).length > 0;
                     const modelVerdict = getExecutionModelAuditVerdict(execution, t);
                     return (
                       <Card key={execution.id} className='bg-muted/20 border-0 shadow-sm'>
@@ -1091,7 +1078,7 @@ export function RequestDetailContent({ requestId, projectId, previewRequest, isP
                             </div>
                           )}
 
-                          {execution.responseBody && (
+                          {(hasExecutionBody || !!execution.responseChunks?.length) && (
                             <div className='space-y-3'>
                               <div className='flex items-center justify-between'>
                                 <span className='flex items-center gap-2 text-sm font-semibold'>
@@ -1099,23 +1086,29 @@ export function RequestDetailContent({ requestId, projectId, previewRequest, isP
                                   {t('requests.columns.responseBody')}
                                 </span>
                                 <div className='flex gap-2'>
-                                  <Button variant='outline' size='sm' onClick={() => copyToClipboard(formatJson(execution.responseBody))} className='hover:bg-primary hover:text-primary-foreground'>
-                                    <Copy className='mr-2 h-4 w-4' />
-                                    {t('requests.dialogs.jsonViewer.copy')}
-                                  </Button>
-                                  <Button variant='outline' size='sm' onClick={() => downloadFile(formatJson(execution.responseBody), `execution-${execution.id}-response-body.json`)} className='hover:bg-primary hover:text-primary-foreground'>
-                                    <Download className='mr-2 h-4 w-4' />
-                                    {t('requests.dialogs.jsonViewer.download')}
-                                  </Button>
-                                  <Button variant='outline' size='sm' onClick={() => showExecutionChunksModal(execution.responseChunks || [])} disabled={!execution.responseChunks || execution.responseChunks.length === 0} className='hover:bg-primary hover:text-primary-foreground'>
+                                  {hasExecutionBody && (
+                                    <>
+                                      <Button variant='outline' size='sm' onClick={() => copyToClipboard(formatJson(execution.responseBody))} className='hover:bg-primary hover:text-primary-foreground'>
+                                        <Copy className='mr-2 h-4 w-4' />
+                                        {t('requests.dialogs.jsonViewer.copy')}
+                                      </Button>
+                                      <Button variant='outline' size='sm' onClick={() => downloadFile(formatJson(execution.responseBody), `execution-${execution.id}-response-body.json`)} className='hover:bg-primary hover:text-primary-foreground'>
+                                        <Download className='mr-2 h-4 w-4' />
+                                        {t('requests.dialogs.jsonViewer.download')}
+                                      </Button>
+                                    </>
+                                  )}
+                                  <Button variant='outline' size='sm' onClick={() => setSelectedExecutionId(execution.id)} disabled={!execution.responseChunks?.length} className='hover:bg-primary hover:text-primary-foreground'>
                                     <Layers className='mr-2 h-4 w-4' />
                                     {t('requests.columns.responseChunks')}
                                   </Button>
                                 </div>
                               </div>
-                              <div className='bg-background h-80 w-full overflow-auto rounded-lg border p-3'>
-                                <JsonViewer data={execution.responseBody} rootName='' defaultExpanded={false} hideArrayIndices={true} className='text-xs' />
-                              </div>
+                              {hasExecutionBody && (
+                                <div className='bg-background h-80 w-full overflow-auto rounded-lg border p-3'>
+                                  <JsonViewer data={execution.responseBody} rootName='' defaultExpanded={false} hideArrayIndices={true} className='text-xs' />
+                                </div>
+                              )}
                             </div>
                           )}
                         </CardContent>
@@ -1144,9 +1137,12 @@ export function RequestDetailContent({ requestId, projectId, previewRequest, isP
         title={t('requests.dialogs.jsonViewer.responseChunks')}
       />
       <ChunksDialog
-        open={showExecutionChunks}
-        onOpenChange={setShowExecutionChunks}
-        chunks={selectedExecutionChunks}
+        open={selectedExecutionId !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedExecutionId(null);
+        }}
+        chunks={selectedExecution?.responseChunks ?? []}
+        isLoading={isExecutionsLoading}
         title={t('requests.dialogs.jsonViewer.responseChunks')}
       />
       <CurlPreviewDialog open={showCurlPreview} onOpenChange={setShowCurlPreview} curlCommand={curlCommand} />

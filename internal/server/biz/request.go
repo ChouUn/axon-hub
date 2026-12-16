@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -1976,9 +1977,10 @@ func (s *RequestService) LoadRequestExecutionResponseChunks(ctx context.Context,
 		chunks := s.LiveStreamRegistry.GetExecutionChunks(exec.ID)
 		return chunks, nil
 	}
-	// Load persisted chunks for finished streams, including failed/canceled ones
-	// that still buffered partial upstream output for debugging.
-	if !exec.Stream || !isFinishedExecutionStatus(exec.Status) {
+	// Stream describes the client, not a streaming-only upstream. Legacy
+	// external objects have a NULL column; GC writes [] once they are removed.
+	mayHaveLegacyChunks := exec.ResponseChunks == nil && exec.DataStorageID != 0
+	if !isFinishedExecutionStatus(exec.Status) || (len(exec.ResponseChunks) == 0 && !mayHaveLegacyChunks) {
 		return []objects.JSONRawMessage{}, nil
 	}
 
@@ -2001,6 +2003,9 @@ func (s *RequestService) LoadRequestExecutionResponseChunks(ctx context.Context,
 
 	data, err := s.DataStorageService.LoadData(ctx, dataStorage, key)
 	if err != nil {
+		if exec.ResponseChunks == nil && errors.Is(err, os.ErrNotExist) {
+			return []objects.JSONRawMessage{}, nil
+		}
 		log.Warn(ctx, "Failed to load request execution response chunks", log.Cause(err), log.Int("execution_id", exec.ID))
 
 		return []objects.JSONRawMessage{}, nil

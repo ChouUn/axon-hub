@@ -115,6 +115,100 @@ func TestCleanupResponseBodies_DoesNotTouchRequestBodies(t *testing.T) {
 	require.JSONEq(t, `{}`, string(req.ResponseBody))
 }
 
+func TestResponseChunkRetentionPolicy(t *testing.T) {
+	worker, ctx, client, proj := setupBodyCleanupWorker(t)
+	now := time.Now().UTC()
+	old := now.Add(-61 * time.Minute)
+	recent := now.Add(-59 * time.Minute)
+	body := objects.JSONRawMessage(`{"prompt":"keep"}`)
+	chunks := []objects.JSONRawMessage{objects.JSONRawMessage(`{"delta":"x"}`)}
+	makePair := func(at time.Time) (*ent.Request, *ent.RequestExecution) {
+		req := createBodyTestRequest(t, ctx, client, proj.ID, at, body, nil)
+		req = req.Update().SetUpdatedAt(at.Add(2 * time.Second)).SetResponseChunks(chunks).SetResponseBody(body).SaveX(ctx)
+		exec := createBodyTestExecution(t, ctx, client, req, at, body, nil)
+		exec = exec.Update().SetUpdatedAt(at.Add(time.Second)).SetResponseChunks(chunks).SetStatus(requestexecution.StatusFailed).SaveX(ctx)
+		return req, exec
+	}
+	expired, failed := makePair(old)
+	fresh, freshExec := makePair(recent)
+	retry := createBodyTestExecution(t, ctx, client, expired, recent, body, nil)
+	retry.Update().SetResponseChunks(chunks).SaveX(ctx)
+	tr := client.Trace.Create().SetProjectID(proj.ID).SetTraceID("retain-chunks").SetStatus(trace.StatusRetained).SaveX(ctx)
+	kept := client.Request.Create().SetProjectID(proj.ID).SetTraceID(tr.ID).SetCreatedAt(old).
+		SetModelID("gemini").SetStatus(request.StatusCompleted).SetStream(true).
+		SetRequestBody(body).SetResponseChunks(chunks).SaveX(ctx)
+	keptExec := createBodyTestExecution(t, ctx, client, kept, old, body, nil)
+	keptExec.Update().SetResponseChunks(chunks).SaveX(ctx)
+
+	policy := &biz.StoragePolicy{StoreChunks: true, CleanupOptions: []biz.CleanupOption{{
+		ResourceType: biz.CleanupResourceResponseChunks, Enabled: true, CleanupDays: 3,
+	}}}
+	run := func() {
+		require.NoError(t, worker.SystemService.SetStoragePolicy(ctx, policy))
+		worker.runResponseChunkCleanup(context.Background())
+	}
+	run()
+	require.NotEmpty(t, client.Request.GetX(ctx, expired.ID).ResponseChunks)
+	policy.CleanupOptions[0].KeepOneHour = true
+	policy.CleanupOptions[0].Enabled = false
+	run()
+	require.NotEmpty(t, client.RequestExecution.GetX(ctx, failed.ID).ResponseChunks)
+	policy.CleanupOptions[0].Enabled = true
+	require.NoError(t, worker.SystemService.SetStoragePolicy(ctx, policy))
+	_, err := worker.SystemService.StoragePolicy(ctx)
+	require.NoError(t, err)
+
+	// Simulate another instance changing the policy without invalidating our cache.
+	other := biz.NewSystemService(biz.SystemServiceParams{Ent: client, CacheConfig: xcache.Config{Mode: xcache.ModeMemory}})
+	policy.CleanupOptions[0].KeepOneHour = false
+	require.NoError(t, other.SetStoragePolicy(ctx, policy))
+	worker.runResponseChunkCleanup(context.Background())
+	require.NotEmpty(t, client.Request.GetX(ctx, expired.ID).ResponseChunks)
+
+	policy.StoreChunks = false
+	policy.CleanupOptions[0].KeepOneHour = true
+	require.NoError(t, other.SetStoragePolicy(ctx, policy))
+	worker.runResponseChunkCleanup(context.Background())
+	expired = client.Request.GetX(ctx, expired.ID)
+	require.True(t, expired.UpdatedAt.Equal(old.Add(2*time.Second)))
+	require.True(t, client.RequestExecution.GetX(ctx, failed.ID).UpdatedAt.Equal(failed.UpdatedAt))
+	require.NotEmpty(t, client.RequestExecution.GetX(ctx, retry.ID).ResponseChunks)
+	require.Empty(t, expired.ResponseChunks)
+	require.JSONEq(t, string(body), string(expired.ResponseBody))
+	require.JSONEq(t, string(body), string(expired.RequestBody))
+	require.Empty(t, client.RequestExecution.GetX(ctx, failed.ID).ResponseChunks)
+	require.NotEmpty(t, client.Request.GetX(ctx, fresh.ID).ResponseChunks)
+	require.NotEmpty(t, client.RequestExecution.GetX(ctx, freshExec.ID).ResponseChunks)
+	require.NotEmpty(t, client.Request.GetX(ctx, kept.ID).ResponseChunks)
+	require.NotEmpty(t, client.RequestExecution.GetX(ctx, keptExec.ID).ResponseChunks)
+}
+
+func TestChunkCleanupWaitsForExternalUploads(t *testing.T) {
+	worker, ctx, ds, dir := setupWorkerWithFSStorage(t)
+	client := worker.Ent
+	proj := client.Project.Create().SetName("upload").SaveX(ctx)
+	old := time.Now().UTC().Add(-2 * time.Hour)
+	req := client.Request.Create().SetProjectID(proj.ID).SetDataStorageID(ds.ID).SetCreatedAt(old).
+		SetModelID("gemini").SetRequestBody(emptyJSONObject).SetStream(true).SetStatus(request.StatusProcessing).SaveX(ctx)
+	exec := client.RequestExecution.Create().SetProjectID(proj.ID).SetRequestID(req.ID).SetDataStorageID(ds.ID).
+		SetCreatedAt(old).SetModelID("gemini").SetRequestBody(emptyJSONObject).SetStream(true).SetStatus(requestexecution.StatusProcessing).SaveX(ctx)
+	keys := []string{biz.GenerateResponseChunksKey(proj.ID, req.ID), biz.GenerateExecutionResponseChunksKey(proj.ID, req.ID, exec.ID)}
+	for _, key := range keys {
+		createFileForKey(t, dir, key)
+	}
+	cutoff := time.Now().UTC().Add(-time.Hour)
+	require.NoError(t, worker.cleanupBodyPayloadsBefore(ctx, bodyPayloadChunks, cutoff))
+	for _, key := range keys {
+		require.FileExists(t, pathForKey(dir, key))
+	}
+	req.Update().SetStatus(request.StatusCompleted).SetResponseChunks(biz.ExternalResponseChunksMarker).SaveX(ctx)
+	exec.Update().SetStatus(requestexecution.StatusFailed).SetResponseChunks(biz.ExternalResponseChunksMarker).SaveX(ctx)
+	require.NoError(t, worker.cleanupBodyPayloadsBefore(ctx, bodyPayloadChunks, cutoff))
+	for _, key := range keys {
+		assertRemoved(t, dir, key)
+	}
+}
+
 func TestCleanupResponseChunks_StripsOldChunks(t *testing.T) {
 	worker, ctx, client, proj := setupBodyCleanupWorker(t)
 

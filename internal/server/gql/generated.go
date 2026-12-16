@@ -794,6 +794,7 @@ type ComplexityRoot struct {
 	CleanupOption struct {
 		CleanupDays  func(childComplexity int) int
 		Enabled      func(childComplexity int) int
+		KeepOneHour  func(childComplexity int) int
 		ResourceType func(childComplexity int) int
 	}
 
@@ -5811,6 +5812,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.CleanupOption.Enabled(childComplexity), true
+	case "CleanupOption.keepOneHour":
+		if e.complexity.CleanupOption.KeepOneHour == nil {
+			break
+		}
+
+		return e.complexity.CleanupOption.KeepOneHour(childComplexity), true
 	case "CleanupOption.resourceType":
 		if e.complexity.CleanupOption.ResourceType == nil {
 			break
@@ -33049,6 +33056,35 @@ func (ec *executionContext) fieldContext_CleanupOption_cleanupDays(_ context.Con
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _CleanupOption_keepOneHour(ctx context.Context, field graphql.CollectedField, obj *biz.CleanupOption) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_CleanupOption_keepOneHour,
+		func(ctx context.Context) (any, error) {
+			return obj.KeepOneHour, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_CleanupOption_keepOneHour(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "CleanupOption",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
 		},
 	}
 	return fc, nil
@@ -67510,6 +67546,8 @@ func (ec *executionContext) fieldContext_StoragePolicy_cleanupOptions(_ context.
 				return ec.fieldContext_CleanupOption_enabled(ctx, field)
 			case "cleanupDays":
 				return ec.fieldContext_CleanupOption_cleanupDays(ctx, field)
+			case "keepOneHour":
+				return ec.fieldContext_CleanupOption_keepOneHour(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type CleanupOption", field.Name)
 		},
@@ -84245,7 +84283,7 @@ func (ec *executionContext) unmarshalInputCleanupOptionInput(ctx context.Context
 		asMap[k] = v
 	}
 
-	fieldsInOrder := [...]string{"resourceType", "enabled", "cleanupDays"}
+	fieldsInOrder := [...]string{"resourceType", "enabled", "cleanupDays", "keepOneHour"}
 	for _, k := range fieldsInOrder {
 		v, ok := asMap[k]
 		if !ok {
@@ -84273,6 +84311,13 @@ func (ec *executionContext) unmarshalInputCleanupOptionInput(ctx context.Context
 				return it, err
 			}
 			it.CleanupDays = data
+		case "keepOneHour":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("keepOneHour"))
+			data, err := ec.unmarshalOBoolean2bool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.KeepOneHour = data
 		}
 	}
 
@@ -111055,6 +111100,11 @@ func (ec *executionContext) _CleanupOption(ctx context.Context, sel ast.Selectio
 			}
 		case "cleanupDays":
 			out.Values[i] = ec._CleanupOption_cleanupDays(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "keepOneHour":
+			out.Values[i] = ec._CleanupOption_keepOneHour(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}

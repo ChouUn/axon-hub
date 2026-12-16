@@ -75,12 +75,21 @@ func NewWorker(params Params) *Worker {
 }
 
 func (w *Worker) RegisterScheduledTasks(ctx context.Context, s *scheduler.Scheduler) error {
-	return s.Register(ctx, scheduler.TaskSpec{
+	if err := s.Register(ctx, scheduler.TaskSpec{
 		Name:        "gc",
 		Description: "Garbage collection — cleanup old requests, stored bodies, traces, usage logs, and channel probes",
 		CronExpr:    w.Config.CRON,
 		Timezone:    "UTC",
-	}, w.runAutomaticCleanup)
+	}, w.runAutomaticCleanup); err != nil {
+		return err
+	}
+
+	return s.Register(ctx, scheduler.TaskSpec{
+		Name:        "gc-response-chunks",
+		Description: "Remove expired response chunks under the one-hour retention policy",
+		CronExpr:    "*/5 * * * *",
+		Timezone:    "UTC",
+	}, w.runResponseChunkCleanup)
 }
 
 // deleteInBatches deletes records in batches to avoid memory issues.
@@ -117,7 +126,7 @@ func (w *Worker) runCleanup(ctx context.Context, manual bool, manualDays map[str
 	ctx = ent.NewContext(ctx, w.Ent)
 	ctx = schematype.SkipSoftDelete(ctx)
 
-	policy, err := w.SystemService.StoragePolicy(ctx)
+	policy, err := w.cleanupPolicy(ctx)
 	if err != nil {
 		log.Error(ctx, "Failed to get storage policy for cleanup", log.Cause(err))
 		return
@@ -162,6 +171,9 @@ func (w *Worker) runCleanup(ctx context.Context, manual bool, manualDays map[str
 						log.Int("cleanup_days", days))
 				}
 			case biz.CleanupResourceResponseChunks:
+				if !manual && option.KeepOneHour {
+					continue
+				}
 				err := w.cleanupResponseChunks(ctx, days)
 				if err != nil {
 					log.Error(ctx, "Failed to cleanup response chunks",

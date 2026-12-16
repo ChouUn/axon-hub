@@ -252,6 +252,16 @@ func TestSystemService_StoragePolicy(t *testing.T) {
 	require.Equal(t, "custom_resource", retrievedPolicy.CleanupOptions[0].ResourceType)
 	require.True(t, hasCleanupResource(retrievedPolicy.CleanupOptions, CleanupResourceRequestBodies))
 
+	chunks := CleanupOption{ResourceType: CleanupResourceResponseChunks, Enabled: true, CleanupDays: 3, KeepOneHour: true}
+	customPolicy.CleanupOptions = []CleanupOption{chunks}
+	require.NoError(t, service.SetStoragePolicy(ctx, customPolicy))
+	retrievedPolicy, err = service.StoragePolicy(ctx)
+	require.NoError(t, err)
+	require.Contains(t, retrievedPolicy.CleanupOptions, chunks)
+
+	customPolicy.CleanupOptions[0].ResourceType = CleanupResourceRequests
+	require.ErrorContains(t, service.SetStoragePolicy(ctx, customPolicy), "keep_one_hour")
+
 	// Test StoreChunks convenience method
 	storeChunks, err := service.StoreChunks(ctx)
 	require.NoError(t, err)
