@@ -572,14 +572,7 @@ func convertLLMToGeminiResponse(chatResp *llm.Response, isStream bool) *Generate
 	// Convert choices to candidates
 	candidates := make([]*Candidate, 0, len(chatResp.Choices))
 	for _, choice := range chatResp.Choices {
-		candidate := convertLLMChoiceToGeminiCandidate(&choice, isStream)
-
-		// Extract GroundingMetadata from Choice.TransformerMetadata if present
-		if gm := xmap.GetPtr[GroundingMetadata](choice.TransformerMetadata, TransformerMetadataKeyGroundingMetadata); gm != nil {
-			candidate.GroundingMetadata = gm
-		}
-
-		candidates = append(candidates, candidate)
+		candidates = append(candidates, convertLLMChoiceToGeminiCandidate(&choice, isStream))
 	}
 
 	resp.Candidates = candidates
@@ -592,7 +585,9 @@ func convertLLMToGeminiResponse(chatResp *llm.Response, isStream bool) *Generate
 // When isStream is true, it reads from Delta instead of Message.
 func convertLLMChoiceToGeminiCandidate(choice *llm.Choice, isStream bool) *Candidate {
 	candidate := &Candidate{
-		Index: int64(choice.Index),
+		Index:             int64(choice.Index),
+		GroundingMetadata: xmap.GetPtr[GroundingMetadata](choice.TransformerMetadata, TransformerMetadataKeyGroundingMetadata),
+		CitationMetadata:  xmap.GetPtr[CitationMetadata](choice.TransformerMetadata, citationMetadataKey),
 	}
 
 	var msg *llm.Message
@@ -717,13 +712,14 @@ func convertLLMChoiceToGeminiCandidate(choice *llm.Choice, isStream bool) *Candi
 			}
 		}
 
-		content.Parts = parts
-		candidate.Content = content
+		// An annotation-only delta created for other protocols has no Gemini content.
+		if len(parts) > 0 || (candidate.CitationMetadata == nil && candidate.GroundingMetadata == nil) {
+			content.Parts = parts
+			candidate.Content = content
+		}
 	}
 
-	if gm := xmap.GetPtr[GroundingMetadata](choice.TransformerMetadata, TransformerMetadataKeyGroundingMetadata); gm != nil {
-		candidate.GroundingMetadata = gm
-	} else if msg != nil && len(msg.Annotations) > 0 {
+	if candidate.CitationMetadata == nil && candidate.GroundingMetadata == nil && msg != nil && len(msg.Annotations) > 0 {
 		candidate.CitationMetadata = citationMetadataFromLLMAnnotations(msg.Annotations)
 	}
 

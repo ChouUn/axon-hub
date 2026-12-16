@@ -819,6 +819,61 @@ func TestOutboundTransformer_TransformStreamChunk_FinishReasons(t *testing.T) {
 	}
 }
 
+func TestGeminiStream_GroundingSpansUsePartOffsets(t *testing.T) {
+	events := []*httpclient.StreamEvent{
+		{Data: []byte(`{"candidates":[{"index":0,"content":{"parts":[{"text":"你"},{"text":"ABC"}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":0,"groundingMetadata":{
+			"groundingChunks":[{"web":{"uri":"https://example.org/a"}}],
+			"groundingSupports":[
+				{"segment":{"partIndex":0,"startIndex":0,"endIndex":3},"groundingChunkIndices":[0]},
+				{"segment":{"partIndex":1,"startIndex":0,"endIndex":3},"groundingChunkIndices":[0]}
+			]}}]}`)},
+	}
+	output, err := (&OutboundTransformer{}).TransformStream(t.Context(), nil, streams.SliceStream(events))
+	require.NoError(t, err)
+	require.True(t, output.Next())
+	require.True(t, output.Next())
+	annotations := output.Current().Choices[0].Delta.Annotations
+	require.Len(t, annotations, 2)
+	require.Equal(t, int64(0), *annotations[0].StartIndex)
+	require.Equal(t, int64(1), *annotations[0].EndIndex)
+	require.Equal(t, int64(1), *annotations[1].StartIndex)
+	require.Equal(t, int64(4), *annotations[1].EndIndex)
+}
+
+func TestGeminiStream_MergesNativeAndGroundingCitations(t *testing.T) {
+	events := []*httpclient.StreamEvent{
+		{Data: []byte(`{"candidates":[{"index":0,"content":{"parts":[{"text":"你好"}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":0,"content":{"parts":[{"text":"ABC"}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":0,
+			"citationMetadata":{"citationSources":[{"startIndex":6,"endIndex":9,"uri":"https://example.org/a"}]},
+			"groundingMetadata":{
+				"groundingChunks":[{"web":{"uri":"https://example.org/a"}},{"web":{"uri":"https://example.org/b"}}],
+				"groundingSupports":[{"segment":{"startIndex":6,"endIndex":9},"groundingChunkIndices":[0,1]}]
+			}}]}`)},
+	}
+	output, err := (&OutboundTransformer{}).TransformStream(t.Context(), nil, streams.SliceStream(events))
+	require.NoError(t, err)
+	for range 3 {
+		require.True(t, output.Next())
+	}
+	response := output.Current()
+	msg := response.Choices[0].Delta
+	require.NotNil(t, msg)
+	require.Len(t, msg.Annotations, 2)
+	for i, url := range []string{"https://example.org/a", "https://example.org/b"} {
+		a := msg.Annotations[i]
+		require.Equal(t, url, a.URLCitation.URL)
+		require.Equal(t, int64(2), *a.StartIndex)
+		require.Equal(t, int64(5), *a.EndIndex)
+	}
+	native := convertLLMToGeminiResponse(response, true).Candidates[0]
+	require.Nil(t, native.Content)
+	require.Equal(t, int64(6), native.CitationMetadata.CitationSources[0].StartIndex)
+	require.Equal(t, int64(9), native.CitationMetadata.CitationSources[0].EndIndex)
+	require.Len(t, native.GroundingMetadata.GroundingChunks, 2)
+}
+
 func TestOutboundTransformer_TransformStream_FinishReasonAfterEarlierToolCall(t *testing.T) {
 	transformer := &OutboundTransformer{
 		config: Config{

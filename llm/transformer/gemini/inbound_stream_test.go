@@ -684,6 +684,54 @@ func TestGeminiStream_TruncatedToolArgumentsFailAtFinish(t *testing.T) {
 	}
 }
 
+func TestGeminiStream_CitationDoesNotConsumeSignature(t *testing.T) {
+	events := []*httpclient.StreamEvent{
+		{Data: []byte(`{"responseId":"r","candidates":[{"index":0,"content":{"parts":[{"thoughtSignature":"opaque","text":""}]}}]}`)},
+		{Data: []byte(`{"responseId":"r","candidates":[{"index":0,"citationMetadata":{"citationSources":[{"uri":"https://example.org/x"}]}}]}`)},
+		{Data: []byte(`{"responseId":"r","candidates":[{"index":0,"finishReason":"STOP"}]}`)},
+	}
+	unified, err := (&OutboundTransformer{}).TransformStream(t.Context(), nil, streams.SliceStream(events))
+	require.NoError(t, err)
+	output, err := NewInboundTransformer().TransformStream(t.Context(), unified)
+	require.NoError(t, err)
+	require.True(t, output.Next())
+	require.JSONEq(t, string(events[1].Data), string(output.Current().Data))
+	require.True(t, output.Next())
+	require.Contains(t, string(output.Current().Data), `"thoughtSignature":"opaque"`)
+	require.Contains(t, string(output.Current().Data), `"finishReason":"STOP"`)
+	require.False(t, output.Next())
+	require.NoError(t, output.Err())
+}
+
+func TestGeminiStreamRoundTrip_IndependentCitations(t *testing.T) {
+	for _, field := range []string{"citationSources", "citations"} {
+		t.Run(field, func(t *testing.T) {
+			events := []*httpclient.StreamEvent{
+				{Data: []byte(`{"responseId":"r","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"One. Two."}]}}]}`)},
+				{Data: fmt.Appendf(nil, `{"responseId":"r","candidates":[{"index":0,"citationMetadata":{%q:[{"uri":"https://example.org/a","title":"A","endIndex":4}]}}]}`, field)},
+				{Data: fmt.Appendf(nil, `{"responseId":"r","candidates":[{"index":0,"citationMetadata":{%q:[{"uri":"https://example.org/a","title":"A","startIndex":5,"endIndex":9}]},"groundingMetadata":{"webSearchQueries":["two"]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":14}}`, field)},
+			}
+			unified, err := (&OutboundTransformer{}).TransformStream(t.Context(), nil, streams.SliceStream(events))
+			require.NoError(t, err)
+			output, err := NewInboundTransformer().TransformStream(t.Context(), unified)
+			require.NoError(t, err)
+			var frames []*httpclient.StreamEvent
+			for output.Next() {
+				frames = append(frames, output.Current())
+			}
+			require.NoError(t, output.Err())
+			require.Len(t, frames, 3)
+			for _, i := range []int{1, 2} {
+				require.JSONEq(t, string(events[i].Data), string(frames[i].Data))
+			}
+			body, meta, err := AggregateStreamChunks(t.Context(), frames)
+			require.NoError(t, err)
+			require.True(t, meta.Completed)
+			require.JSONEq(t, fmt.Sprintf(`{"responseId":"r","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"One. Two."}]},"citationMetadata":{%q:[{"uri":"https://example.org/a","title":"A","endIndex":4},{"uri":"https://example.org/a","title":"A","startIndex":5,"endIndex":9}]},"groundingMetadata":{"webSearchQueries":["two"]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":14}}`, field), string(body))
+		})
+	}
+}
+
 func TestInboundTransformer_TransformStream_KeepsCitationOnlyChunks(t *testing.T) {
 	transformer := NewInboundTransformer()
 

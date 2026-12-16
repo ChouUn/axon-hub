@@ -20,6 +20,8 @@ type streamState struct {
 	// toolCallChoices records the candidates that already streamed a function call.
 	// Gemini may send finishReason in a later chunk than the functionCall parts.
 	toolCallChoices map[int]bool
+	// Citation offsets can refer to visible text delivered in earlier frames.
+	visibleText map[int64]*citationOffsets
 }
 
 // TransformStream transforms the HTTP stream response to the unified response format.
@@ -86,8 +88,7 @@ func (t *OutboundTransformer) transformStreamChunkWithState(
 	resp.ResponseID = state.responseID
 
 	// Convert to unified response format (streaming) with tool call index tracking
-	llmResp, nextIndex := convertGeminiToLLMResponseWithState(&resp, true, state.toolCallIndex)
-	state.toolCallIndex = nextIndex
+	llmResp := convertGeminiToLLMResponseWithState(&resp, true, state)
 
 	// Choices are built from resp.Candidates in order.
 	for i := range llmResp.Choices {

@@ -181,8 +181,7 @@ func isReasoningSignatureEvent(resp *llm.Response) bool {
 	hasToolCalls := len(delta.ToolCalls) > 0
 	hasRefusal := delta.Refusal != ""
 
-	// Only skip if ONLY ReasoningSignature is present (pure signature event)
-	return !hasContent && !hasReasoningContent && !hasToolCalls && !hasRefusal
+	return !hasContent && !hasReasoningContent && !hasToolCalls && !hasRefusal && len(delta.Annotations) == 0
 }
 
 func (t *InboundTransformer) AggregateStreamChunks(

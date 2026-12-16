@@ -21,6 +21,16 @@ func TestIsReasoningSignatureEvent(t *testing.T) {
 		want     bool
 	}{
 		{
+			name: "signature with a URL citation must reach the client",
+			response: &llm.Response{Choices: []llm.Choice{{Delta: &llm.Message{
+				ReasoningSignature: &signature,
+				Annotations: []llm.Annotation{{
+					Type: "url_citation", URLCitation: &llm.URLCitation{URL: "https://example.org/p"},
+				}},
+			}}}},
+			want: false,
+		},
+		{
 			name: "Anthropic pure signature event - should be skipped",
 			response: &llm.Response{
 				Choices: []llm.Choice{

@@ -77,6 +77,8 @@ func TestChatCompletionOrchestrator_Process_Streaming_PreservesGeminiGroundingAn
 				},
 			}},
 		})},
+		{Data: []byte(`{"responseId":"resp_gemini_stream_grounding","candidates":[{"index":0,
+			"citationMetadata":{"citationSources":[{"uri":"https://example.org/native","startIndex":9,"endIndex":15}]}}]}`)},
 		{Data: mustMarshalGeminiStreamChunk(&geminitransformer.GenerateContentResponse{
 			ResponseID:   "resp_gemini_stream_grounding",
 			ModelVersion: "gemini-2.5-flash",
@@ -156,35 +158,39 @@ func TestChatCompletionOrchestrator_Process_Streaming_PreservesGeminiGroundingAn
 	require.NoError(t, result.ChatCompletionStream.Close())
 	assert.NotEmpty(t, chunks)
 
-	var foundAnnotationChunk bool
-	for _, chunk := range chunks {
-		if string(chunk.Data) == "[DONE]" {
-			continue
+	checkAnnotations := func(frames []*httpclient.StreamEvent) {
+		t.Helper()
+		var urls []string
+		for _, chunk := range frames {
+			if string(chunk.Data) == "[DONE]" {
+				continue
+			}
+			var frame openai.Response
+			require.NoError(t, json.Unmarshal(chunk.Data, &frame))
+			for _, choice := range frame.Choices {
+				if choice.Delta == nil {
+					continue
+				}
+				for _, annotation := range choice.Delta.Annotations {
+					require.Equal(t, "url_citation", annotation.Type)
+					require.NotNil(t, annotation.URLCitation)
+					require.NotNil(t, annotation.StartIndex)
+					require.NotNil(t, annotation.EndIndex)
+					urls = append(urls, annotation.URLCitation.URL)
+					if annotation.URLCitation.URL == "https://example.org/native" {
+						require.EqualValues(t, 9, *annotation.StartIndex)
+						require.EqualValues(t, 15, *annotation.EndIndex)
+					} else {
+						require.Equal(t, "Gemini Stream Source", annotation.URLCitation.Title)
+						require.EqualValues(t, 0, *annotation.StartIndex)
+						require.EqualValues(t, 8, *annotation.EndIndex)
+					}
+				}
+			}
 		}
-
-		var streamResp openai.Response
-		err := json.Unmarshal(chunk.Data, &streamResp)
-		require.NoError(t, err)
-		if len(streamResp.Choices) == 0 || streamResp.Choices[0].Delta == nil {
-			continue
-		}
-		if len(streamResp.Choices[0].Delta.Annotations) == 0 {
-			continue
-		}
-
-		annotation := streamResp.Choices[0].Delta.Annotations[0]
-		require.Equal(t, "url_citation", annotation.Type)
-		require.NotNil(t, annotation.URLCitation)
-		require.Equal(t, "https://example.com/gemini-stream", annotation.URLCitation.URL)
-		require.Equal(t, "Gemini Stream Source", annotation.URLCitation.Title)
-		require.NotNil(t, annotation.StartIndex)
-		require.EqualValues(t, 0, *annotation.StartIndex)
-		require.NotNil(t, annotation.EndIndex)
-		require.EqualValues(t, 8, *annotation.EndIndex)
-		foundAnnotationChunk = true
-		break
+		require.Equal(t, []string{"https://example.org/native", "https://example.com/gemini-stream"}, urls)
 	}
-	require.True(t, foundAnnotationChunk, "expected at least one streamed chunk carrying Gemini grounding annotations")
+	checkAnnotations(chunks)
 
 	requests, err := client.Request.Query().All(ctx)
 	require.NoError(t, err)
@@ -197,7 +203,8 @@ func TestChatCompletionOrchestrator_Process_Streaming_PreservesGeminiGroundingAn
 	require.Len(t, persistedResp.Choices, 1)
 	require.NotNil(t, persistedResp.Choices[0].Message)
 	require.Equal(t, "Grounded answer", *persistedResp.Choices[0].Message.Content.Content)
-	require.Len(t, persistedResp.Choices[0].Message.Annotations, 1)
+	require.Len(t, persistedResp.Choices[0].Message.Annotations, 2)
+	require.Equal(t, "https://example.org/native", persistedResp.Choices[0].Message.Annotations[1].URLCitation.URL)
 	require.Equal(t, "https://example.com/gemini-stream", persistedResp.Choices[0].Message.Annotations[0].URLCitation.URL)
 	require.Equal(t, "Gemini Stream Source", persistedResp.Choices[0].Message.Annotations[0].URLCitation.Title)
 	require.NotNil(t, persistedResp.Choices[0].Message.Annotations[0].StartIndex)
@@ -210,40 +217,25 @@ func TestChatCompletionOrchestrator_Process_Streaming_PreservesGeminiGroundingAn
 		Event string          `json:"event"`
 		Data  json.RawMessage `json:"data"`
 	}
-	var foundPersistedAnnotationChunk bool
+	var persistedFrames []*httpclient.StreamEvent
 	for _, rawChunk := range requests[0].ResponseChunks {
-		err := json.Unmarshal(rawChunk, &persistedChunk)
-		require.NoError(t, err)
-		if string(persistedChunk.Data) == "[DONE]" {
-			continue
-		}
-
-		var streamResp openai.Response
-		err = json.Unmarshal(persistedChunk.Data, &streamResp)
-		require.NoError(t, err)
-		if len(streamResp.Choices) == 0 || streamResp.Choices[0].Delta == nil {
-			continue
-		}
-		if len(streamResp.Choices[0].Delta.Annotations) == 0 {
-			continue
-		}
-
-		annotation := streamResp.Choices[0].Delta.Annotations[0]
-		require.Equal(t, "https://example.com/gemini-stream", annotation.URLCitation.URL)
-		require.Equal(t, "Gemini Stream Source", annotation.URLCitation.Title)
-		require.NotNil(t, annotation.StartIndex)
-		require.EqualValues(t, 0, *annotation.StartIndex)
-		require.NotNil(t, annotation.EndIndex)
-		require.EqualValues(t, 8, *annotation.EndIndex)
-		foundPersistedAnnotationChunk = true
-		break
+		require.NoError(t, json.Unmarshal(rawChunk, &persistedChunk))
+		persistedFrames = append(persistedFrames, &httpclient.StreamEvent{Data: persistedChunk.Data})
+		persistedChunk.Data = nil
 	}
-	require.True(t, foundPersistedAnnotationChunk, "expected persisted response_chunks to preserve Gemini grounding annotations")
+	checkAnnotations(persistedFrames)
 
 	executions, err := client.RequestExecution.Query().All(ctx)
 	require.NoError(t, err)
 	require.Len(t, executions, 1)
 	assert.Equal(t, requestexecution.StatusCompleted, executions[0].Status)
+	var providerBody geminitransformer.GenerateContentResponse
+	require.NoError(t, json.Unmarshal(executions[0].ResponseBody, &providerBody))
+	require.Len(t, providerBody.Candidates, 1)
+	require.NotNil(t, providerBody.Candidates[0].GroundingMetadata)
+	require.Equal(t, &geminitransformer.CitationMetadata{CitationSources: []*geminitransformer.Citation{
+		{URI: "https://example.org/native", StartIndex: 9, EndIndex: 15},
+	}}, providerBody.Candidates[0].CitationMetadata)
 }
 
 func TestChatCompletionOrchestrator_Process_Streaming_PreservesAnthropicCitations(t *testing.T) {

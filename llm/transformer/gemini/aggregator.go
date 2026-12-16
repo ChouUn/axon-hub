@@ -3,6 +3,8 @@ package gemini
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/looplj/axonhub/llm"
@@ -18,8 +20,23 @@ type candidateAggregator struct {
 	inlineDataParts   []*Blob
 	finishReason      string
 	groundingMetadata *GroundingMetadata
+	citationMetadata  *CitationMetadata
 	originalParts     []*Part
 	hasSignatureOnly  bool
+}
+
+// A later frame can repeat earlier citations. The same URL at different
+// positions still refers to distinct passages.
+func mergeCitations(dst, incoming []*Citation) []*Citation {
+	for _, citation := range incoming {
+		if citation == nil {
+			continue
+		}
+		if !slices.ContainsFunc(dst, func(existing *Citation) bool { return *existing == *citation }) {
+			dst = append(dst, citation)
+		}
+	}
+	return dst
 }
 
 // AggregateStreamChunks aggregates Gemini streaming response chunks into a complete response.
@@ -125,6 +142,14 @@ func AggregateStreamChunks(
 			if candidate.GroundingMetadata != nil {
 				agg.groundingMetadata = candidate.GroundingMetadata
 			}
+			if cm := candidate.CitationMetadata; cm != nil {
+				if agg.citationMetadata == nil {
+					agg.citationMetadata = &CitationMetadata{}
+				}
+				dst := agg.citationMetadata
+				dst.CitationSources = mergeCitations(dst.CitationSources, cm.CitationSources)
+				dst.Citations = mergeCitations(dst.Citations, cm.Citations)
+			}
 		}
 
 		// Extract usage information if present
@@ -153,11 +178,9 @@ func buildGeminiResponse(
 	candidates := make([]*Candidate, len(candidateAggs))
 	completed := len(candidateAggs) > 0
 
-	for i := range candidates {
-		agg := candidateAggs[int64(i)]
-		if agg == nil {
-			continue
-		}
+	// Partial streams may contain only a nonzero candidate index.
+	for i, index := range slices.Sorted(maps.Keys(candidateAggs)) {
+		agg := candidateAggs[index]
 
 		content := &Content{
 			Role: "model",
@@ -228,6 +251,7 @@ func buildGeminiResponse(
 			Content:           content,
 			FinishReason:      finishReason,
 			GroundingMetadata: agg.groundingMetadata,
+			CitationMetadata:  agg.citationMetadata,
 		}
 	}
 

@@ -2961,6 +2961,29 @@ func TestConvertLLMRoleToGeminiRole(t *testing.T) {
 	}
 }
 
+func TestConvertGeminiToLLMResponse_StandaloneCitationSources(t *testing.T) {
+	var source GenerateContentResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"candidates":[{"index":0,"citationMetadata":{"citationSources":[{"uri":"https://example.org/p","startIndex":2,"endIndex":9}]}}]}`), &source))
+	for _, stream := range []bool{true, false} {
+		unified := convertGeminiToLLMResponse(&source, stream)
+		require.Len(t, unified.Choices, 1)
+		msg := unified.Choices[0].Message
+		if stream {
+			msg = unified.Choices[0].Delta
+		}
+		require.NotNil(t, msg)
+		require.Len(t, msg.Annotations, 1)
+		annotation := msg.Annotations[0]
+		require.Equal(t, "url_citation", annotation.Type)
+		require.NotNil(t, annotation.URLCitation)
+		require.Equal(t, "https://example.org/p", annotation.URLCitation.URL)
+		require.Equal(t, lo.ToPtr(int64(2)), annotation.StartIndex)
+		require.Equal(t, lo.ToPtr(int64(9)), annotation.EndIndex)
+		restored := convertLLMToGeminiResponse(unified, stream)
+		require.Equal(t, source.Candidates, restored.Candidates)
+	}
+}
+
 func TestConvertGeminiToLLMResponse_CitationMetadata(t *testing.T) {
 	resp := convertGeminiToLLMResponse(&GenerateContentResponse{
 		ResponseID:   "resp_citation_meta",

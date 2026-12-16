@@ -156,8 +156,9 @@ func (s *geminiInboundStream) transformChunk(chunk *llm.Response) (*httpclient.S
 			}(),
 		}
 
-		// Gemini may send groundingMetadata in a candidate without content, so citations alone must be emitted.
-		hasGrounding := outChoice.TransformerMetadata[TransformerMetadataKeyGroundingMetadata] != nil
+		// Both native source lists can arrive without any content or finish reason.
+		hasSources := outChoice.TransformerMetadata[TransformerMetadataKeyGroundingMetadata] != nil ||
+			outChoice.TransformerMetadata[citationMetadataKey] != nil
 
 		srcMsg := choice.Delta
 		targetIsDelta := true
@@ -170,7 +171,7 @@ func (s *geminiInboundStream) transformChunk(chunk *llm.Response) (*httpclient.S
 		// A finish without content can still release a buffered tool call or signature.
 		// Keep content absent unless the upstream sent it or we have parts to emit.
 		if srcMsg == nil && choice.FinishReason == nil {
-			emitAny = emitAny || hasGrounding || chunk.Usage != nil
+			emitAny = emitAny || hasSources || chunk.Usage != nil
 			out.Choices = append(out.Choices, outChoice)
 			continue
 		}
@@ -194,9 +195,7 @@ func (s *geminiInboundStream) transformChunk(chunk *llm.Response) (*httpclient.S
 		// in a standalone chunk (signature_delta) before/after tool call chunks.
 		if dstMsg.ReasoningSignature != nil && *dstMsg.ReasoningSignature != "" {
 			s.pendingReasoningSignatureByC[choiceIndex] = dstMsg.ReasoningSignature
-		} else if pending := s.pendingReasoningSignatureByC[choiceIndex]; pending != nil && *pending != "" {
-			// Carry the pending signature forward so conversion can attach it to a Gemini part.
-			dstMsg.ReasoningSignature = pending
+			dstMsg.ReasoningSignature = nil
 		}
 
 		pendingByIndex := s.pendingToolCallsByC[choiceIndex]
@@ -298,18 +297,19 @@ func (s *geminiInboundStream) transformChunk(chunk *llm.Response) (*httpclient.S
 			len(dstMsg.Content.MultipleContent) > 0 ||
 			(dstMsg.ReasoningContent != nil && *dstMsg.ReasoningContent != "") ||
 			dstMsg.Refusal != ""
-		hasCitations := hasGrounding || len(dstMsg.Annotations) > 0
-		if hasNonToolContent || hasCitations || len(completed) > 0 || outChoice.FinishReason != nil {
+		hasCitations := hasSources || len(dstMsg.Annotations) > 0
+		canCarrySignature := hasNonToolContent || len(completed) > 0 || outChoice.FinishReason != nil
+		if canCarrySignature || hasCitations {
 			emitAny = true
-			// Another candidate can cause the entire frame to be emitted. Attach
-			// this candidate's signature only when its own parts are ready.
+			// Citations and other candidates must not consume a signature meant for a later part.
+			if canCarrySignature {
+				dstMsg.ReasoningSignature = s.pendingReasoningSignatureByC[choiceIndex]
+				delete(s.pendingReasoningSignatureByC, choiceIndex)
+			}
 			if targetIsDelta {
 				outChoice.Delta = &dstMsg
 			} else if srcMsg != nil || len(completed) > 0 || dstMsg.ReasoningSignature != nil {
 				outChoice.Message = &dstMsg
-			}
-			if dstMsg.ReasoningSignature != nil {
-				delete(s.pendingReasoningSignatureByC, choiceIndex)
 			}
 		}
 

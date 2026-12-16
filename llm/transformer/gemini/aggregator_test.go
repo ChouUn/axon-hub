@@ -560,6 +560,37 @@ func TestAggregateStreamChunks_FinishReasons(t *testing.T) {
 	}
 }
 
+func TestAggregateStreamChunks_PartialCitationWithoutCandidateZero(t *testing.T) {
+	body, meta, err := AggregateStreamChunks(t.Context(), []*httpclient.StreamEvent{
+		{Data: []byte(`{"responseId":"r","candidates":[{"index":3,"citationMetadata":{"citations":[{"uri":"https://example.org/p","publicationDate":{"year":2024}}]}}]}`)},
+	})
+	require.NoError(t, err)
+	require.False(t, meta.Completed)
+	var response GenerateContentResponse
+	require.NoError(t, json.Unmarshal(body, &response))
+	require.Len(t, response.Candidates, 1)
+	require.NotNil(t, response.Candidates[0])
+	require.Equal(t, int64(3), response.Candidates[0].Index)
+	require.NotNil(t, response.Candidates[0].CitationMetadata)
+	require.Len(t, response.Candidates[0].CitationMetadata.Citations, 1)
+	require.Equal(t, 2024, response.Candidates[0].CitationMetadata.Citations[0].PublicationDate.Year)
+}
+
+func TestAggregateStreamChunks_CitationsStayWithCandidate(t *testing.T) {
+	chunks := []*httpclient.StreamEvent{
+		{Data: []byte(`{"candidates":[{"index":1,"citationMetadata":{"citations":[{"uri":"https://example.org/b"}]}},{"index":0,"citationMetadata":{"citations":[{"uri":"https://example.org/a"}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":0,"citationMetadata":{"citations":[{"uri":"https://example.org/a"},{"uri":"https://example.org/c"}]}}]}`)},
+	}
+	body, meta, err := AggregateStreamChunks(t.Context(), chunks)
+	require.NoError(t, err)
+	require.False(t, meta.Completed, "citations alone do not signal completion")
+	var resp GenerateContentResponse
+	require.NoError(t, json.Unmarshal(body, &resp))
+	require.Len(t, resp.Candidates, 2)
+	require.Equal(t, &CitationMetadata{Citations: []*Citation{{URI: "https://example.org/a"}, {URI: "https://example.org/c"}}}, resp.Candidates[0].CitationMetadata)
+	require.Equal(t, &CitationMetadata{Citations: []*Citation{{URI: "https://example.org/b"}}}, resp.Candidates[1].CitationMetadata)
+}
+
 func TestAggregateStreamChunks_WithGroundingMetadata(t *testing.T) {
 	t.Run("grounding metadata in final chunk", func(t *testing.T) {
 		chunks := []*httpclient.StreamEvent{

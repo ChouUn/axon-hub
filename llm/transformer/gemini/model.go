@@ -461,8 +461,9 @@ type SafetyRating struct {
 
 // CitationMetadata contains citation information.
 type CitationMetadata struct {
-	// Citations is the list of citations.
-	Citations []*Citation `json:"citations,omitempty"`
+	// Gemini Developer API and Vertex AI use different wire names for the same list.
+	CitationSources []*Citation `json:"citationSources,omitempty"`
+	Citations       []*Citation `json:"citations,omitempty"`
 }
 
 // Citation is a citation to a source.
@@ -481,6 +482,12 @@ type Citation struct {
 
 	// License is the license of the attribution.
 	License string `json:"license,omitempty"`
+
+	PublicationDate struct {
+		Year  int `json:"year,omitempty"`
+		Month int `json:"month,omitempty"`
+		Day   int `json:"day,omitempty"`
+	} `json:"publicationDate,omitzero"`
 }
 
 // LogprobsResult contains log probability results.
