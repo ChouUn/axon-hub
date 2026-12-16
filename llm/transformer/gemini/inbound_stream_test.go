@@ -527,6 +527,163 @@ func TestInboundTransformer_TransformStream_FinishOnlyChunkWithReasoningSignatur
 	require.Contains(t, string(results[1].Data), `"text":""`)
 }
 
+func TestGeminiStreamRoundTrip_SeparateToolFinish(t *testing.T) {
+	events := []*httpclient.StreamEvent{
+		{Data: []byte(`{"responseId":"r1","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Checking"}]}}]}`)},
+	}
+	paths := []string{"README.md", "omp", "."}
+	for _, path := range paths {
+		events = append(events, &httpclient.StreamEvent{Data: fmt.Appendf(nil,
+			`{"responseId":"r1","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"read","args":{"path":%q}}}]}}]}`, path)})
+	}
+	events = append(events, &httpclient.StreamEvent{Data: []byte(
+		`{"responseId":"r1","candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":31870}}`)})
+
+	unified, err := (&OutboundTransformer{}).TransformStream(t.Context(), nil, streams.SliceStream(events))
+	require.NoError(t, err)
+	output, err := NewInboundTransformer().TransformStream(t.Context(), unified)
+	require.NoError(t, err)
+
+	var frames []GenerateContentResponse
+	for output.Next() {
+		var frame GenerateContentResponse
+		require.NoError(t, json.Unmarshal(output.Current().Data, &frame))
+		require.Len(t, frame.Candidates, 1)
+		frames = append(frames, frame)
+	}
+	require.NoError(t, output.Err())
+	require.Len(t, frames, 5)
+	require.Equal(t, "Checking", frames[0].Candidates[0].Content.Parts[0].Text)
+	for i, path := range paths {
+		candidate := frames[i+1].Candidates[0]
+		require.Empty(t, candidate.FinishReason)
+		require.Len(t, candidate.Content.Parts, 1)
+		call := candidate.Content.Parts[0].FunctionCall
+		require.NotNil(t, call)
+		require.Equal(t, "read", call.Name)
+		require.Equal(t, path, call.Args["path"])
+	}
+	last := frames[4]
+	require.Equal(t, "r1", last.ResponseID)
+	require.Equal(t, "STOP", last.Candidates[0].FinishReason)
+	require.Nil(t, last.Candidates[0].Content)
+	require.NotNil(t, last.UsageMetadata)
+	require.Equal(t, int64(31870), last.UsageMetadata.TotalTokenCount)
+}
+
+func TestInboundTransformer_TransformStream_ContentlessChoices(t *testing.T) {
+	responses := []*llm.Response{
+		{Choices: []llm.Choice{{Index: 0}}},
+		{Choices: []llm.Choice{{Index: 0, Delta: &llm.Message{ToolCalls: []llm.ToolCall{
+			{ID: "call-1", Function: llm.FunctionCall{Name: "get_time"}},
+		}}}}},
+		{Choices: []llm.Choice{{Index: 0}}, Usage: &llm.Usage{TotalTokens: 42}},
+		{Choices: []llm.Choice{{Index: 0, FinishReason: lo.ToPtr("tool_calls")}}},
+		{Choices: []llm.Choice{{Index: 1, Delta: &llm.Message{
+			ReasoningSignature: shared.EncodeGeminiThoughtSignature(lo.ToPtr("pending-signature")),
+		}}}},
+		{Choices: []llm.Choice{{Index: 1, FinishReason: lo.ToPtr("length")}}},
+	}
+	output, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream(responses))
+	require.NoError(t, err)
+	next := func() GenerateContentResponse {
+		t.Helper()
+		require.True(t, output.Next())
+		var frame GenerateContentResponse
+		require.NoError(t, json.Unmarshal(output.Current().Data, &frame))
+		require.Len(t, frame.Candidates, 1)
+		return frame
+	}
+	usage := next()
+	require.Nil(t, usage.Candidates[0].Content)
+	require.Empty(t, usage.Candidates[0].FinishReason)
+	require.NotNil(t, usage.UsageMetadata)
+	require.Equal(t, int64(42), usage.UsageMetadata.TotalTokenCount)
+	finish := next().Candidates[0]
+	require.Equal(t, "STOP", finish.FinishReason)
+	require.NotNil(t, finish.Content)
+	require.Len(t, finish.Content.Parts, 1)
+	call := finish.Content.Parts[0].FunctionCall
+	require.NotNil(t, call)
+	require.Equal(t, "get_time", call.Name)
+	require.Equal(t, "call-1", call.ID)
+	require.Empty(t, call.Args)
+	limited := next().Candidates[0]
+	require.Equal(t, int64(1), limited.Index)
+	require.Equal(t, "MAX_TOKENS", limited.FinishReason)
+	require.NotNil(t, limited.Content)
+	require.Len(t, limited.Content.Parts, 1)
+	require.Equal(t, "pending-signature", limited.Content.Parts[0].ThoughtSignature)
+	require.False(t, output.Next())
+	require.NoError(t, output.Err())
+}
+
+func TestGeminiStream_UnfinishedChoiceDoesNotProduceStop(t *testing.T) {
+	responses := []*llm.Response{
+		{Choices: []llm.Choice{{Delta: &llm.Message{Role: "assistant"}}}, Usage: &llm.Usage{TotalTokens: 1}},
+		{Choices: []llm.Choice{{FinishReason: lo.ToPtr("")}}, Usage: &llm.Usage{TotalTokens: 12}},
+	}
+	output, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream(responses))
+	require.NoError(t, err)
+	require.True(t, output.Next())
+	var frame GenerateContentResponse
+	require.NoError(t, json.Unmarshal(output.Current().Data, &frame))
+	require.NotNil(t, frame.UsageMetadata)
+	require.Equal(t, int64(12), frame.UsageMetadata.TotalTokenCount)
+	require.Len(t, frame.Candidates, 1)
+	require.Empty(t, frame.Candidates[0].FinishReason)
+	require.False(t, output.Next())
+	require.NoError(t, output.Err())
+}
+
+func TestGeminiStream_SignatureWaitsForItsOwnCandidate(t *testing.T) {
+	responses := []*llm.Response{
+		{Choices: []llm.Choice{
+			{Index: 0, FinishReason: lo.ToPtr("stop")},
+			{Index: 1, Delta: &llm.Message{ReasoningSignature: lo.ToPtr("pending-signature")}},
+		}},
+		{Choices: []llm.Choice{{Index: 1, FinishReason: lo.ToPtr("stop")}}},
+	}
+	output, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream(responses))
+	require.NoError(t, err)
+	require.True(t, output.Next())
+	require.NotContains(t, string(output.Current().Data), "pending-signature")
+	require.True(t, output.Next())
+	var last GenerateContentResponse
+	require.NoError(t, json.Unmarshal(output.Current().Data, &last))
+	require.Len(t, last.Candidates, 1)
+	candidate := last.Candidates[0]
+	require.Equal(t, int64(1), candidate.Index)
+	require.Equal(t, "STOP", candidate.FinishReason)
+	require.NotNil(t, candidate.Content)
+	require.Len(t, candidate.Content.Parts, 1)
+	require.Equal(t, "pending-signature", candidate.Content.Parts[0].ThoughtSignature)
+	require.False(t, output.Next())
+	require.NoError(t, output.Err())
+}
+
+func TestGeminiStream_TruncatedToolArgumentsFailAtFinish(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		delta *llm.Message
+	}{
+		{name: "read"},
+		{name: "read", delta: &llm.Message{Role: "assistant"}},
+		{name: ""},
+	} {
+		responses := []*llm.Response{
+			{Choices: []llm.Choice{{Delta: &llm.Message{ToolCalls: []llm.ToolCall{
+				{Function: llm.FunctionCall{Name: tc.name, Arguments: `{"path":"partial`}},
+			}}}}},
+			{Choices: []llm.Choice{{Delta: tc.delta, FinishReason: lo.ToPtr("tool_calls")}}},
+		}
+		output, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream(responses))
+		require.NoError(t, err)
+		require.False(t, output.Next())
+		require.ErrorContains(t, output.Err(), "invalid tool call arguments")
+	}
+}
+
 func TestInboundTransformer_TransformStream_KeepsCitationOnlyChunks(t *testing.T) {
 	transformer := NewInboundTransformer()
 

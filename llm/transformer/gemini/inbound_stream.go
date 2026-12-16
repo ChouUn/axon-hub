@@ -3,13 +3,13 @@ package gemini
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"sort"
 	"strings"
 
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
-	"github.com/looplj/axonhub/llm/internal/pkg/xjson"
 	"github.com/looplj/axonhub/llm/streams"
 )
 
@@ -139,6 +139,10 @@ func (s *geminiInboundStream) transformChunk(chunk *llm.Response) (*httpclient.S
 	emitAny := false
 
 	for _, choice := range chunk.Choices {
+		// Some OpenAI-compatible streams use an empty string for an unfinished choice.
+		if choice.FinishReason != nil && *choice.FinishReason == "" {
+			choice.FinishReason = nil
+		}
 		outChoice := llm.Choice{
 			Index:        choice.Index,
 			FinishReason: choice.FinishReason,
@@ -163,15 +167,19 @@ func (s *geminiInboundStream) transformChunk(chunk *llm.Response) (*httpclient.S
 			targetIsDelta = false
 		}
 
-		if srcMsg == nil {
-			emitAny = emitAny || hasGrounding
+		// A finish without content can still release a buffered tool call or signature.
+		// Keep content absent unless the upstream sent it or we have parts to emit.
+		if srcMsg == nil && choice.FinishReason == nil {
+			emitAny = emitAny || hasGrounding || chunk.Usage != nil
 			out.Choices = append(out.Choices, outChoice)
-
 			continue
 		}
 
-		// Copy message but strip tool calls; we will re-inject only completed ones.
-		dstMsg := *srcMsg
+		var dstMsg llm.Message
+		if srcMsg != nil {
+			dstMsg = *srcMsg
+		}
+		toolCalls := dstMsg.ToolCalls
 		dstMsg.ToolCalls = nil
 
 		choiceIndex := choice.Index
@@ -194,7 +202,7 @@ func (s *geminiInboundStream) transformChunk(chunk *llm.Response) (*httpclient.S
 		pendingByIndex := s.pendingToolCallsByC[choiceIndex]
 
 		// Accumulate tool call deltas.
-		for _, tc := range srcMsg.ToolCalls {
+		for _, tc := range toolCalls {
 			idx := tc.Index
 
 			agg, ok := pendingByIndex[idx]
@@ -230,7 +238,7 @@ func (s *geminiInboundStream) transformChunk(chunk *llm.Response) (*httpclient.S
 
 		// Decide if we should flush tool calls:
 		// - If any pending tool call has valid JSON args, flush that tool call.
-		// - If finish_reason == "tool_calls", flush all pending tool calls (repairing JSON if needed).
+		// - Only a tool_calls finish distinguishes missing arguments from an incomplete delta.
 		flushAll := choice.FinishReason != nil && *choice.FinishReason == "tool_calls"
 
 		var completed []llm.ToolCall
@@ -249,32 +257,25 @@ func (s *geminiInboundStream) transformChunk(chunk *llm.Response) (*httpclient.S
 				continue
 			}
 
-			args := agg.arguments
-			// Gemini requires function_call.name, so don't emit tool calls until we have it.
-			if agg.name == "" {
-				// Even if flushAll, emitting an empty name would poison subsequent rounds (client will replay it).
-				continue
-			}
-
-			// If arguments were never provided, don't emit early. We only know it's a no-arg tool call when the tool_calls turn ends.
-			if strings.TrimSpace(args) == "" {
+			args := strings.TrimSpace(agg.arguments)
+			if args == "" {
 				if !flushAll {
 					continue
 				}
-
 				args = "{}"
-			}
-
-			if flushAll && args != "" && !json.Valid([]byte(args)) {
-				args = string(xjson.SafeJSONRawMessage(args))
-			}
-
-			isValidNow := json.Valid([]byte(args))
-			if !flushAll && !isValidNow {
+			} else if !json.Valid([]byte(args)) {
+				if flushAll {
+					// Repairing truncated input could execute a different call than the model supplied.
+					return nil, fmt.Errorf("invalid tool call arguments for tool call index %d", idx)
+				}
 				continue
 			}
 
-			// When not flushing all, only emit once we have valid JSON.
+			// Gemini clients replay function calls, which must have a name.
+			if agg.name == "" {
+				continue
+			}
+
 			completed = append(completed, llm.ToolCall{
 				ID:   agg.id,
 				Type: agg.typ,
@@ -293,13 +294,6 @@ func (s *geminiInboundStream) transformChunk(chunk *llm.Response) (*httpclient.S
 			dstMsg.ToolCalls = completed
 		}
 
-		if targetIsDelta {
-			outChoice.Delta = &dstMsg
-		} else {
-			outChoice.Message = &dstMsg
-		}
-
-		// Emit if there is any non-tool content, any flushed tool call, citations, or a finish reason.
 		hasNonToolContent := (dstMsg.Content.Content != nil && *dstMsg.Content.Content != "") ||
 			len(dstMsg.Content.MultipleContent) > 0 ||
 			(dstMsg.ReasoningContent != nil && *dstMsg.ReasoningContent != "") ||
@@ -307,9 +301,14 @@ func (s *geminiInboundStream) transformChunk(chunk *llm.Response) (*httpclient.S
 		hasCitations := hasGrounding || len(dstMsg.Annotations) > 0
 		if hasNonToolContent || hasCitations || len(completed) > 0 || outChoice.FinishReason != nil {
 			emitAny = true
-			// Once we've emitted a chunk that can carry the signature, clear the pending buffer.
-			// This avoids re-attaching the same signature onto subsequent chunks.
-			if dstMsg.ReasoningSignature != nil && *dstMsg.ReasoningSignature != "" {
+			// Another candidate can cause the entire frame to be emitted. Attach
+			// this candidate's signature only when its own parts are ready.
+			if targetIsDelta {
+				outChoice.Delta = &dstMsg
+			} else if srcMsg != nil || len(completed) > 0 || dstMsg.ReasoningSignature != nil {
+				outChoice.Message = &dstMsg
+			}
+			if dstMsg.ReasoningSignature != nil {
 				delete(s.pendingReasoningSignatureByC, choiceIndex)
 			}
 		}

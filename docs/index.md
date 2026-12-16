@@ -34,6 +34,7 @@
 - [上游 v1.0.0-rc.3 同步记录](reports/upstream-sync-v1.0.0-rc.3.md)
 - [上游 v1.0.0-rc.4 同步记录](reports/upstream-sync-v1.0.0-rc.4.md)
 - [上游 v1.0.0-rc.5 同步记录](reports/upstream-sync-v1.0.0-rc.5.md)
+- [Gemini 流式搜索引用回补 #3201](https://github.com/looplj/axonhub/pull/3201)（上游 `ce6823ed` → fork `7d68fb0b`，无适配）。`llm/transformer/gemini/inbound_stream.go` 保留独立的 `groundingMetadata` 和统一消息中的 `annotations`，`inbound_stream_test.go` 新增的流式转换与聚合测试通过。schema migration、data migration 和 fixture 变更均无。
 
 ## 外部项目对照
 
