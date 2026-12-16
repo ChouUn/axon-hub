@@ -175,6 +175,7 @@ deploy_dev.sh
 .tmp/
 
 !.omp/config.yml
+/AGENTS.local.md
 
 # mygo update signing key. The public key lives in cmd/axonhub-desktop/mygo.config.ts.
 mygo-update.key

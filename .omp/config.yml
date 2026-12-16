@@ -1,3 +1,4 @@
 contextFiles:
   extra:
     - AGENTS.fork.md
+    - AGENTS.local.md
